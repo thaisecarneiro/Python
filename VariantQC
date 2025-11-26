@@ -1,0 +1,83 @@
+import pandas as pd
+import subprocess
+import os
+
+# -------- SETTINGS --------
+vcf_table = "/home/thaise/filtered_variants_Allchr_worstSRI.txt"     # ANNOVAR-like file
+cram_dir = "/home/thaise/bam/"            # Folder containing CRAM files
+reference = "/home/thaise/references/GRCh38_full_analysis_set_plus_decoy_hla.fa"  # Reference genome (indexed)
+output_file = "/home/thaise/variant_QC_results.txt"
+
+# QC thresholds
+MIN_DP = 10
+MIN_AD = 3
+MIN_AF = 0.2
+# ---------------------------
+
+# Load your table
+df = pd.read_csv(vcf_table, sep="\t", low_memory=False, encoding='latin-1')
+df_small = df[["SampleID", "GenotypeType", "chrom", "pos", "End", "Ref", "Alt"]].drop_duplicates()
+# Ensure chromosome names include 'chr' prefix
+df_small["chrom"] = df_small["chrom"].apply(lambda x: x if str(x).startswith("chr") else f"chr{x}")
+
+
+results = []
+for _, row in df_small.iterrows():
+    sample = str(row["SampleID"])
+    chrom = str(row["chrom"])
+    pos = int(row["pos"])
+    ref = str(row["Ref"])
+    alt = str(row["Alt"])
+
+    cram_path = os.path.join(cram_dir, f"{sample}.cram")
+    if not os.path.exists(cram_path):
+        print(f"⚠️ Missing CRAM for sample {sample}")
+        continue
+
+    # Run samtools mpileup
+    cmd = [
+        "samtools", "mpileup",
+        "-r", f"{chrom}:{pos}-{pos}",
+        "-f", reference,       # Required for CRAM
+        "-Q", "20",            # Ignore bases <Q20
+        cram_path
+    ]
+
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+
+    if proc.returncode != 0 or proc.stdout.strip() == "":
+        results.append({
+            "Sample": sample, "Chr": chrom, "Pos": pos,
+            "Ref": ref, "Alt": alt, "DP": 0, "AD": 0,
+            "AF": 0, "QC_PASS": "FAIL"
+        })
+        continue
+
+    line = proc.stdout.strip().split("\n")[0]
+    fields = line.split("\t")
+    depth = int(fields[3]) if len(fields) > 3 else 0
+    bases = fields[4].upper() if len(fields) > 4 else ""
+
+    # Count REF/ALT occurrences
+    ref_count = bases.count(ref.upper())
+    alt_count = bases.count(alt.upper())
+    af = alt_count / depth if depth > 0 else 0
+
+    qc_pass = (depth >= MIN_DP and alt_count >= MIN_AD and af >= MIN_AF)
+
+    results.append({
+        "Sample": sample,
+        "Chr": chrom,
+        "Pos": pos,
+        "Ref": ref,
+        "Alt": alt,
+        "DP": depth,
+        "AD": alt_count,
+        "AF": round(af, 3),
+        "QC_PASS": "PASS" if qc_pass else "FAIL"
+    })
+
+# Save to file
+out_df = pd.DataFrame(results)
+out_df.to_csv(output_file, sep="\t", index=False)
+print(f"\n<U+2705> Results saved to {output_file}")
