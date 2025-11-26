@@ -1,0 +1,63 @@
+import pandas as pd
+
+def parse_format(format_str, sample_str):
+    if sample_str in {"./.", ".", "", None, "NA"}:
+        return None
+    keys = format_str.split(":")
+    values = sample_str.split(":")
+    if len(values) != len(keys):
+        return None
+    return dict(zip(keys, values))
+
+def should_preserve_raw(genotype_str, genotype_dict):
+    gt = genotype_dict.get("GT", "")
+    if gt == "./.":
+        return True
+    if gt == "0/0":
+        for key in ["DP", "AD", "GQ"]:
+            val = genotype_dict.get(key, ".")
+            if val not in {"0", "0,0", ".", "", None}:
+                return False
+        return True
+    return False
+
+def passes_filters(genotype_dict):
+    try:
+        dp = int(genotype_dict.get("DP", 0))
+        ad = genotype_dict.get("AD", "0,0").split(",")
+        ad = list(map(int, ad))
+        gq = int(genotype_dict.get("GQ", 0))
+        if len(ad) < 2:
+            return False
+        ref, alt = ad[0], ad[1]
+        total = ref + alt
+        af = alt / total if total > 0 else 0
+        return dp >= 10 and alt >= 3 and af >= 0.2 and gq >= 20
+    except:
+        return False
+def main(input_file, output_file):
+    df = pd.read_csv(input_file, sep="\t")
+    sample_cols = [col for col in df.columns if col.startswith("SP")]
+    format_col = "FORMAT"
+
+    for idx, row in df.iterrows():
+        format_str = row[format_col]
+        for sample in sample_cols:
+            genotype = row[sample]
+            gt_data = parse_format(format_str, genotype)
+            if gt_data:
+                if should_preserve_raw(genotype, gt_data):
+                    continue
+                if not passes_filters(gt_data):
+                    df.at[idx, sample] = "NA"
+            else:
+                df.at[idx, sample] = "NA"
+
+    df.to_csv(output_file, sep="\t", index=False)
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) != 3:
+        print("Usage: python filter_variants.py <input_file.txt> <output_file.txt>")
+        sys.exit(1)
+    main(sys.argv[1], sys.argv[2])
